@@ -6,6 +6,7 @@ import gc
 import logging
 import os
 import queue
+import signal
 import time
 from collections import defaultdict, deque
 from collections.abc import Iterator
@@ -784,6 +785,13 @@ class AsyncEFSPurger:
         self._checkpoint_pending: list[Path] = []
         self._checkpoint_lock = asyncio.Lock()
 
+        # SIGTERM (deadline kill / kubectl delete) is a PLANNED kill: mirror the
+        # memory-critical cooperative exit so the run checkpoints and exits
+        # resumably instead of dying mid-scan. Kubernetes sends SIGTERM for
+        # activeDeadlineSeconds expiry and pod deletion; without this handler
+        # the default action terminates immediately with no checkpoint.
+        self._signal_abort = False
+
     def close(self) -> None:
         """Shut down the scandir ThreadPoolExecutor.
 
@@ -861,6 +869,33 @@ class AsyncEFSPurger:
             return False
         await self.update_stats(empty_dirs_to_delete=1, empty_dirs_deleted=1, empty_dirs_eager_deleted=1)
         return True
+
+    def _on_sigterm(self) -> None:
+        """SIGTERM handler: request a cooperative checkpoint-and-exit.
+
+        Reuses the memory-critical machinery: setting ``_checkpoint_requested``
+        makes Phase 2 workers exit cooperatively at their next batch boundary,
+        after which the checkpoint is written and ``CheckpointExit`` is raised
+        (exit code 75). ``_signal_abort`` additionally breaks the Phase 1a
+        discovery loop, which does not poll the checkpoint flag. A second
+        SIGTERM is a no-op here — after the grace period the default hard
+        kill still applies, so a stuck checkpoint write cannot block
+        termination forever.
+        """
+        if self._signal_abort:
+            return
+        self._signal_abort = True
+        self._checkpoint_requested = True
+        log_with_context(
+            self.logger,
+            "warning",
+            "SIGTERM received, requesting checkpoint and graceful exit for resume",
+            (
+                {"checkpoint_file": str(self.checkpoint_file)}
+                if self.checkpoint_file
+                else {"checkpoint_file": None}
+            ),
+        )
 
     async def check_memory_pressure(self) -> tuple[bool, float]:
         """
@@ -1952,8 +1987,8 @@ class AsyncEFSPurger:
                     break
 
                 # Check termination conditions
-                if memory_abort or discovery_limit_reached:
-                    if memory_abort and self.dir_deletion_checkpoint_file:
+                if memory_abort or discovery_limit_reached or self._signal_abort:
+                    if (memory_abort or self._signal_abort) and self.dir_deletion_checkpoint_file:
                         phase1a_checkpoint_pending.extend(pending_discovery)
                     pending_dirs -= len(pending_discovery)
                     break
@@ -2032,7 +2067,15 @@ class AsyncEFSPurger:
                     entries_in_dir = 0
                     yielded_early = False
                     async for batch in async_scandir_batched(current_dir, self.scandir_executor):
-                        if memory_abort or discovery_limit_reached:
+                        if memory_abort or discovery_limit_reached or self._signal_abort:
+                            if self._signal_abort and not memory_abort:
+                                # Planned kill (SIGTERM): mirror the memory-critical
+                                # bookkeeping so the partially scanned dir is not lost.
+                                memory_abort = True
+                                discovery_done.set()
+                                if self.dir_deletion_checkpoint_file:
+                                    phase1a_checkpoint_pending.append(current_dir)
+                                    phase1a_checkpoint_pending.extend(pending_discovery)
                             break
 
                         batches_processed += 1
@@ -3555,6 +3598,18 @@ class AsyncEFSPurger:
         loop = asyncio.get_running_loop()
         event_loop_type = type(loop).__module__ + "." + type(loop).__name__
 
+        # Planned kills (activeDeadlineSeconds expiry, `kubectl delete`) send
+        # SIGTERM: register a cooperative checkpoint-and-exit handler so the
+        # run is resumable. Without a checkpoint file there is nothing to save,
+        # so let the default termination apply.
+        if self.checkpoint_file:
+            try:
+                loop.add_signal_handler(signal.SIGTERM, self._on_sigterm)
+            except NotImplementedError:
+                # Not available in this environment (e.g. non-main thread);
+                # fall back to default SIGTERM behavior.
+                pass
+
         log_with_context(
             self.logger,
             "info",
@@ -3612,6 +3667,7 @@ class AsyncEFSPurger:
                 # that fires DURING this drain (as opposed to leftover state
                 # from an earlier run).
                 self._checkpoint_requested = False
+                self._signal_abort = False
                 if self.phase3_batch_size > 0:
                     completed_ok = await self._drain_empty_dirs_sidecar_iterative(self.phase3_batch_size)
                 else:

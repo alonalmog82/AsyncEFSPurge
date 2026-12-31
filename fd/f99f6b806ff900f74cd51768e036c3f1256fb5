@@ -1,0 +1,32 @@
+tests/test_sigterm_checkpoint.py
+  s_7eae92401defc7::t_f995e72f39bd45 1-77,79-94,96-99
+  s_7eae92401defc7::t_32ea46ac1978cc 78
+  s_7eae92401defc7::t_d7a2ab006e525c 95
+src/efspurge/purger.py
+  s_7eae92401defc7::t_dd6734ea0297d0 788-794
+  s_7eae92401defc7::t_b56ae23b7fc631 2070
+  s_7eae92401defc7::t_16de0c079ac992 3601-3612
+  s_7eae92401defc7::t_4081397a8b9559 9
+  s_7eae92401defc7::t_294971cf83bffa 3670
+  s_7eae92401defc7::t_e56a32707dce4d 873-899
+  s_7eae92401defc7::t_5fe77892b5b79b 1990-1991
+  s_7eae92401defc7::t_268c44f89d6499 2071-2078
+pyproject.toml
+  s_7eae92401defc7::t_70e6f375e78f82 7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.20",
+  "base_commit_sha": "fdf99f6b806ff900f74cd51768e036c3f1256fb5",
+  "prompts": {},
+  "sessions": {
+    "s_7eae92401defc7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6ed0febf-2d86-43a5-8ffb-4062a300ab8a",
+        "model": "zai-org/GLM-5.3"
+      },
+      "human_author": "Alon Almog <alon.almog@boomi.com>"
+    }
+  }
+}
